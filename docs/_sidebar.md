@@ -7,7 +7,7 @@
 
 - **Architecture & Design**
   - [System Philosophy](architecture.md#system-philosophy)
-  - [The Lore: The Arctic Sled](architecture.md#why-sled-the-lore)
+  - [The Lore: The Arctic Sled](architecture.md#why-sled)
   - [Stdio Stream Discipline](architecture.md#stdio-stream-discipline)
   - [Zero-Trust Security & Whitelisting](architecture.md#zero-trust-security--whitelisting)
   - [Dual-Mode Store Engine](architecture.md#dual-mode-store-engine)

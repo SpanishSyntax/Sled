@@ -14,7 +14,7 @@ Instead of monolithic macro-tools or high-friction shell abstractions, Sled atom
 
 ---
 
-## Why "Sled"? (The Lore)
+## Why "Sled"?
 
 > **sled** (`/slɛd/`) — *noun:* The rugged, low-friction wooden vehicle built to haul essential survival cargo, precision scientific instruments, and heavy supplies across trackless snow without bogging down.
 
@@ -64,7 +64,7 @@ sled serve
   - [NixOS & Frost Integration](getting-started.md#nixos--frost-integration)
 - [Architecture & Design](architecture.md)
   - [System Philosophy](architecture.md#system-philosophy)
-  - [The Lore: The Arctic Sled](architecture.md#why-sled-the-lore)
+  - [The Lore: The Arctic Sled](architecture.md#why-sled)
   - [Stdio Stream Discipline](architecture.md#stdio-stream-discipline)
   - [Zero-Trust Security & Whitelisting](architecture.md#zero-trust-security--whitelisting)
   - [Dual-Mode Store Engine](architecture.md#dual-mode-store-engine)

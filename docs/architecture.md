@@ -25,7 +25,7 @@ flowchart TD
 
 ---
 
-## Why "Sled"? (The Lore)
+## Why "Sled"?
 
 > **sled** (`/slɛd/`) — *noun:* The rugged, low-friction wooden vehicle built to haul essential survival cargo, precision scientific instruments, and heavy supplies across trackless snow without bogging down.
 
