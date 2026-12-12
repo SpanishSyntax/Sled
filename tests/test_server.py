@@ -1,7 +1,11 @@
+import asyncio
+
+from sled import main as sled_main
 from sled.tools import (
     PACK_CATALOG,
     _discover_all_tool_specs,
     get_all_tool_map,
+    register_all_tools,
 )
 
 try:
@@ -11,7 +15,6 @@ except ImportError:
         from mcp.server.fastmcp import FastMCP as MCPServer
     except ImportError:
         from mcp.server.mcpserver import MCPServer
-from sled.tools import register_all_tools
 
 
 def test_catalog_and_discovery():
@@ -57,3 +60,97 @@ def test_mcpserver_registration(tmp_path):
     assert "ps" in registered_pack
     assert "uptime" in registered_pack
     assert "ls" not in registered_pack  # from 'fs' pack, not 'system'
+
+
+def test_serve_http_cli_dispatch(monkeypatch):
+    captured = {}
+
+    def fake_run_http_server(
+        log_level="INFO",
+        explicit_config=None,
+        host="127.0.0.1",
+        port=8765,
+        path="/mcp",
+        stateless=False,
+        json_response=False,
+        token=None,
+    ):
+        captured.update(
+            {
+                "log_level": log_level,
+                "explicit_config": explicit_config,
+                "host": host,
+                "port": port,
+                "path": path,
+                "stateless": stateless,
+                "json_response": json_response,
+                "token": token,
+            }
+        )
+        return 0
+
+    monkeypatch.setattr(sled_main, "run_http_server", fake_run_http_server)
+
+    rc = sled_main.main(
+        [
+            "serve",
+            "--http",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "9001",
+            "--path",
+            "/custom",
+            "--stateless",
+        ]
+    )
+    assert rc == 0
+    assert captured["host"] == "127.0.0.1"
+    assert captured["port"] == 9001
+    assert captured["path"] == "/custom"
+    assert captured["stateless"] is True
+    assert captured["json_response"] is False
+
+
+def test_bearer_auth_asgi():
+    forwarded = []
+
+    async def inner_app(scope, receive, send):
+        forwarded.append(scope["type"])
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 200,
+                "headers": [(b"content-type", b"text/plain")],
+            }
+        )
+        await send({"type": "http.response.body", "body": b"ok"})
+
+    middleware = sled_main._BearerAuthASGI(inner_app, "secret-token")
+
+    async def run_request(headers):
+        messages = []
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(msg):
+            messages.append(msg)
+
+        await middleware({"type": "http", "headers": headers}, receive, send)
+        return messages
+
+    # Missing header -> 401
+    unauth = asyncio.run(run_request([]))
+    assert unauth[0]["status"] == 401
+    assert forwarded == []
+
+    # Wrong token -> 401
+    wrong = asyncio.run(run_request([(b"authorization", b"Bearer wrong")]))
+    assert wrong[0]["status"] == 401
+    assert forwarded == []
+
+    # Valid token -> 200 forwarded
+    ok = asyncio.run(run_request([(b"authorization", b"Bearer secret-token")]))
+    assert ok[0]["status"] == 200
+    assert forwarded == ["http"]

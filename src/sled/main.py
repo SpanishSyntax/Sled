@@ -10,9 +10,11 @@ Strictly enforces MCP stdio stream discipline:
 from __future__ import annotations
 
 import argparse
+import hmac
 import inspect
 import json
 import logging
+import os
 import shutil
 import sys
 from collections.abc import Sequence
@@ -77,13 +79,13 @@ def print_help() -> None:
             "sled store                         Interactive store (powered by Prism with live '/' search filter)",
             "sled tools [--all]                 List all atomic MCP tools grouped by capability domain",
             "sled search <query>                Search built-in atomic tools locally",
-            "sled serve [options]               Start the MCP server over standard I/O (stdio)",
+            "sled serve [options]               Start the MCP server (stdio or --http Streamable HTTP)",
             "sled <command> [options]",
         ],
         commands=[
             (
                 "serve [options]",
-                "Start MCP JSON-RPC 2.0 server over stdio (stdout=RPC, stderr=logs)",
+                "Start MCP JSON-RPC 2.0 server (stdio default, or --http [--host 127.0.0.1] [--port 8765] [--path /mcp])",
             ),
             (
                 "status [--json]",
@@ -164,6 +166,104 @@ def create_mcp_server(explicit_config: str | None = None):
         ", ".join(registered),
     )
     return mcp
+
+
+class _BearerAuthASGI:
+    """Minimal ASGI middleware enforcing `Authorization: Bearer <token>` on HTTP requests."""
+
+    def __init__(self, app: Any, token: str) -> None:
+        self.app = app
+        self.expected = f"Bearer {token}".encode("utf-8")
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        auth_header = b""
+        for key, value in scope.get("headers", []):
+            if key.lower() == b"authorization":
+                auth_header = value
+                break
+
+        if not hmac.compare_digest(auth_header, self.expected):
+            body = json.dumps({"error": "Unauthorized"}).encode("utf-8")
+            await send(
+                {
+                    "type": "http.response.start",
+                    "status": 401,
+                    "headers": [
+                        (b"content-type", b"application/json"),
+                        (b"content-length", str(len(body)).encode("ascii")),
+                        (b"www-authenticate", b"Bearer"),
+                    ],
+                }
+            )
+            await send({"type": "http.response.body", "body": body})
+            return
+
+        await self.app(scope, receive, send)
+
+
+def run_http_server(
+    log_level: str = "INFO",
+    explicit_config: str | None = None,
+    host: str = "127.0.0.1",
+    port: int = 8765,
+    path: str = "/mcp",
+    stateless: bool = False,
+    json_response: bool = False,
+    token: str | None = None,
+) -> int:
+    """Start the Sled MCP server over Streamable HTTP transport."""
+    ui.set_stream(sys.stderr)
+    configure_stderr_logging(log_level)
+    logger = logging.getLogger("sled.main")
+
+    logger.info(
+        "Starting Sled MCP bridge v%s over Streamable HTTP at http://%s:%d%s",
+        __version__,
+        host,
+        port,
+        path,
+    )
+    try:
+        mcp = create_mcp_server(explicit_config=explicit_config)
+        effective_token = token or os.environ.get("SLED_HTTP_TOKEN")
+        if effective_token:
+            import uvicorn
+
+            app = mcp.streamable_http_app(
+                streamable_http_path=path,
+                json_response=json_response,
+                stateless_http=stateless,
+                host=host,
+            )
+            wrapped_app = _BearerAuthASGI(app, effective_token)
+            uvicorn.Server(
+                uvicorn.Config(
+                    wrapped_app,
+                    host=host,
+                    port=port,
+                    log_level=log_level.lower(),
+                )
+            ).run()
+        else:
+            mcp.run(
+                transport="streamable-http",
+                host=host,
+                port=port,
+                streamable_http_path=path,
+                stateless_http=stateless,
+                json_response=json_response,
+            )
+        return 0
+    except KeyboardInterrupt:
+        logger.info("Sled MCP HTTP server stopped via SIGINT")
+        return 0
+    except Exception:
+        logger.exception("Fatal error in Sled HTTP server")
+        return 1
 
 
 def run_stdio_server(
@@ -870,7 +970,57 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
 
     subparsers = parser.add_subparsers(dest="command")
-    subparsers.add_parser("serve", parents=[common], help="Start MCP server over stdio")
+    serve_p = subparsers.add_parser(
+        "serve", parents=[common], help="Start MCP server (stdio or Streamable HTTP)"
+    )
+    serve_p.add_argument(
+        "--transport",
+        choices=["stdio", "http", "streamable-http"],
+        default="stdio",
+        help="Transport protocol (default: stdio)",
+    )
+    serve_p.add_argument(
+        "--http",
+        action="store_true",
+        default=False,
+        help="Shorthand for --transport streamable-http",
+    )
+    serve_p.add_argument(
+        "--host",
+        type=str,
+        default="127.0.0.1",
+        help="HTTP bind host (default: 127.0.0.1)",
+    )
+    serve_p.add_argument(
+        "--port",
+        type=int,
+        default=8765,
+        help="HTTP listen port (default: 8765)",
+    )
+    serve_p.add_argument(
+        "--path",
+        type=str,
+        default="/mcp",
+        help="Streamable HTTP endpoint path (default: /mcp)",
+    )
+    serve_p.add_argument(
+        "--stateless",
+        action="store_true",
+        default=False,
+        help="Enable stateless Streamable HTTP mode",
+    )
+    serve_p.add_argument(
+        "--json-response",
+        action="store_true",
+        default=False,
+        help="Return JSON responses instead of SSE streams in HTTP mode",
+    )
+    serve_p.add_argument(
+        "--token",
+        type=str,
+        default=None,
+        help="Optional Bearer token for HTTP mode (or set SLED_HTTP_TOKEN)",
+    )
     subparsers.add_parser("status", parents=[common], help="Display status dashboard")
 
     store_p = subparsers.add_parser(
@@ -951,6 +1101,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     cmd = args.command or "serve"
 
     if cmd == "serve":
+        use_http = getattr(args, "http", False) or getattr(
+            args, "transport", "stdio"
+        ) in ("http", "streamable-http")
+        if use_http:
+            return run_http_server(
+                log_level,
+                explicit_config=cfg_arg,
+                host=getattr(args, "host", "127.0.0.1"),
+                port=getattr(args, "port", 8765),
+                path=getattr(args, "path", "/mcp"),
+                stateless=getattr(args, "stateless", False),
+                json_response=getattr(args, "json_response", False),
+                token=getattr(args, "token", None),
+            )
         return run_stdio_server(log_level, explicit_config=cfg_arg)
     if cmd == "status":
         print_status_dashboard(explicit_config=cfg_arg)
